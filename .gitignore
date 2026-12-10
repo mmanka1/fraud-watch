@@ -1,0 +1,7 @@
+# local keys and CLI state
+dashboard/config.js
+supabase/.temp/
+supabase/.branches/
+.env*
+.claude/settings.local.json
+.DS_Store
