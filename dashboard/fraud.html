@@ -15,7 +15,7 @@
   body { margin:0; padding:24px 16px 48px; background:var(--page); color:var(--ink);
          font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif; }
   main { max-width:1100px; margin:0 auto; }
-  h1 { font-size:22px; margin:0; } h2 { font-size:15px; margin:0 0 8px; }
+  h1 { font-size:36px; line-height:1.2; margin:0; } h2 { font-size:15px; margin:0 0 8px; }
   a { color:inherit; }
   .bar { display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; justify-content:space-between; }
   .note { font-size:12px; color:var(--muted); margin:0; }
@@ -38,6 +38,8 @@
   .dot { font-weight:700; margin-right:4px; }
   .good { color:var(--good); } .warn { color:var(--warn); } .crit { color:var(--crit); }
   #error { color:var(--crit); }
+  .about p { margin:0 0 8px; max-width:75ch; }
+  .about ul { margin:0 0 8px; padding-left:20px; max-width:75ch; }
 </style>
 </head>
 <body>
@@ -46,7 +48,22 @@
     <h1>Fraud watch</h1>
     <div class="bar"><span id="live" role="status">Connecting…</span><a href="alerts3d.html">Alert map →</a><a href="rules.html">Rules →</a></div>
   </div>
-  <p class="note">Each withdrawal is scored before it is saved. <span id="policy-text"></span> Synthetic demo data.</p>
+  <section class="card about">
+    <h2>What this tool does</h2>
+    <p>Fraud watch checks every withdrawal as it is requested and holds suspicious money before it leaves,
+       so one bad withdrawal does not turn into a string of them. It matters more since the withdrawal limit
+       rose from $5,000 to $10,000: each fraudulent withdrawal can now take more.</p>
+    <ul>
+      <li><strong>Score:</strong> each withdrawal is checked for warning signs: new device, rapid repeat,
+          unusual amount, near the limit and odd hour.</li>
+      <li><strong>Act:</strong> <span id="policy-text">Warning signs raise an alert or hold the money.</span></li>
+      <li><strong>Review:</strong> an analyst releases or blocks anything on hold.</li>
+    </ul>
+    <p>Watch it happen here with <strong>Simulate attack</strong>. The <a href="alerts3d.html">alert map</a>
+       lets you search alerts and compare them before and after the limit change, and
+       <a href="rules.html">rules</a> lets the business decide what counts.</p>
+    <p class="note">All data is made up for this demo.</p>
+  </section>
   <div class="actions">
     <button id="normal">Simulate normal withdrawal</button>
     <button id="attack">Simulate attack</button>
