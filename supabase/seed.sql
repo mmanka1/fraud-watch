@@ -11,6 +11,7 @@ select 0.30::float8 as withdrawal_uplift,    -- how much more heavy withdrawers 
        2.0::float8  as churn_sensitivity;    -- how readily frustrated clients close their account
 
 select setseed(0.42);
+set app.backfill = 'on';  -- history is loaded, not scored live
 
 truncate public.fraud_cases, public.complaints, public.support_tickets, public.contributions,
          public.withdrawal_attempts, public.clients, public.policy, public.bank_position
@@ -257,3 +258,21 @@ set resolved_at = created_at + (1 + floor(random() * 5)) * interval '1 day'
 where created_at < now() - interval '6 days';
 
 drop table knobs, profile, grid;
+
+-- ---------- devices and risk scores for history ----------
+-- Everyone has a usual device; most confirmed fraud comes from an unknown one.
+update public.withdrawal_attempts set device_id = 'dev-' || client_id;
+
+update public.withdrawal_attempts w
+set device_id = 'unknown-' || substr(md5(w.client_id || ':' || (w.requested_at at time zone 'UTC')::date), 1, 6)
+from public.fraud_cases f
+where f.withdrawal_id = w.id
+  and abs(hashtext(w.client_id::text || w.requested_at::date::text)) % 10 < 8;
+
+-- History hours were generated as bank-local time stored in UTC.
+update public.withdrawal_attempts w
+set signals = public.fraud_signals(w, 'UTC'),
+    risk_level = public.risk_of(public.fraud_signals(w, 'UTC'))
+where w.status <> 'declined_other';
+
+set app.backfill = 'off';
