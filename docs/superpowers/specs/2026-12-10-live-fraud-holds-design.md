@@ -35,3 +35,9 @@ tickets, complaints and bank position play no part in scoring.
 - Release/Block/simulate are open to anyone with the page: local demo only.
 - Seeded fraud carries these signals, so the scorecard shows the mechanism
   works, not real-world accuracy.
+
+## Configurable rules (added)
+`fraud_settings` (one row) switches each signal on or off, sets its threshold
+and sets how many signs hold the money. `dashboard/rules.html` edits it through
+`save_fraud_rules`; `preview_fraud_rules` shows the effect on past withdrawals
+without re-scoring them. The table above gives the default values.

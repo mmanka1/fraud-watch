@@ -44,9 +44,9 @@
 <main>
   <div class="bar">
     <h1>Fraud watch</h1>
-    <div class="bar"><span id="live" role="status">Connecting…</span><a href="alerts3d.html">Alert map →</a></div>
+    <div class="bar"><span id="live" role="status">Connecting…</span><a href="alerts3d.html">Alert map →</a><a href="rules.html">Rules →</a></div>
   </div>
-  <p class="note">Each withdrawal is scored before it is saved. One warning sign raises an alert; two or more hold the money. Synthetic demo data.</p>
+  <p class="note">Each withdrawal is scored before it is saved. <span id="policy-text"></span> Synthetic demo data.</p>
   <div class="actions">
     <button id="normal">Simulate normal withdrawal</button>
     <button id="attack">Simulate attack</button>
@@ -114,10 +114,14 @@ async function refresh() {
   if (refreshing) { again = true; return; }
   refreshing = true;
   try {
-    const [rows, [score]] = await Promise.all([
+    const [rows, [score], [settings]] = await Promise.all([
       check(db.from('withdrawal_attempts').select('*').eq('is_live', true).order('id', { ascending: false }).limit(100)),
-      check(db.from('fraud_scorecard').select('*'))
+      check(db.rpc('preview_fraud_rules')),
+      check(db.from('fraud_settings').select('hold_at'))
     ]);
+    $('policy-text').textContent = settings.hold_at > 5 ? 'Warning signs raise alerts; nothing is held.'
+      : settings.hold_at === 1 ? 'Any warning sign holds the money.'
+      : `Fewer than ${settings.hold_at} warning signs raise an alert; ${settings.hold_at} or more hold the money.`;
     const held = rows.filter(w => w.status === 'held');
     const total = list => money(list.reduce((t, w) => t + Number(w.amount), 0));
     const tile = (label, list) => el('div', { className: 'card' },

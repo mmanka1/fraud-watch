@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fraud Rules</title>
+<style>
+  :root { color-scheme: light; --page:#f9f9f7; --surface:#fcfcfb; --ink:#0b0b0b; --ink2:#52514e;
+    --muted:#898781; --grid:#e1e0d9; --border:rgba(11,11,11,.12); --good:#006300; --crit:#d03b3b; }
+  @media (prefers-color-scheme: dark) {
+    :root { color-scheme: dark; --page:#0d0d0d; --surface:#1a1a19; --ink:#f0efec; --ink2:#c3c2b7;
+      --grid:#2c2c2a; --border:rgba(255,255,255,.14); --good:#0ca30c; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; padding:24px 16px 48px; background:var(--page); color:var(--ink);
+         font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif; }
+  main { max-width:900px; margin:0 auto; }
+  h1 { font-size:22px; margin:0; } h2 { font-size:15px; margin:0 0 8px; }
+  a { color:inherit; }
+  .bar { display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; justify-content:space-between; }
+  .note { font-size:12px; color:var(--muted); margin:4px 0 0; }
+  input, select, button { font:inherit; color:var(--ink); background:var(--surface); border:1px solid var(--border);
+           border-radius:8px; padding:5px 8px; }
+  input[type=number] { width:80px; }
+  input[type=checkbox] { width:16px; height:16px; margin:0 8px 0 0; vertical-align:-2px; }
+  button { cursor:pointer; padding:6px 14px; }
+  button:disabled { opacity:.5; cursor:default; }
+  .card { background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:14px 16px;
+          margin-top:12px; min-width:0; }
+  .rule { padding:12px 0; border-bottom:1px solid var(--grid); }
+  .rule:last-child { border:0; }
+  .rule > label { font-weight:600; }
+  .params { margin:6px 0 0 24px; color:var(--ink2); }
+  .rule.off .params { opacity:.45; }
+  .actions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:12px; }
+  .wrap { overflow-x:auto; }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  th,td { padding:7px 10px; text-align:right; border-bottom:1px solid var(--grid); white-space:nowrap; }
+  th:first-child,td:first-child { text-align:left; }
+  th { font-size:12px; color:var(--ink2); font-weight:500; }
+  td.changed { font-weight:600; }
+  #message { color:var(--good); } #error { color:var(--crit); }
+</style>
+</head>
+<body>
+<main>
+  <div class="bar">
+    <h1>Fraud rules</h1>
+    <div class="bar"><a href="fraud.html">Fraud watch →</a><a href="alerts3d.html">Alert map →</a></div>
+  </div>
+  <p class="note">Choose which warning signs count and when money is held. Saved rules apply to new withdrawals right away.</p>
+  <p id="error" role="alert"></p>
+
+  <form id="rules">
+    <section class="card">
+      <div class="rule">
+        <label><input type="checkbox" name="new_device_on">New device</label>
+        <div class="params">The device was not used by this client more than
+          <input type="number" name="new_device_hours" min="1" max="720" required> hours ago.</div>
+      </div>
+      <div class="rule">
+        <label><input type="checkbox" name="velocity_on">Rapid repeat</label>
+        <div class="params">Another withdrawal in the previous
+          <input type="number" name="velocity_minutes" min="1" max="1440" required> minutes.</div>
+      </div>
+      <div class="rule">
+        <label><input type="checkbox" name="unusual_on">Unusual amount</label>
+        <div class="params">More than <input type="number" name="unusual_multiple" min="1.1" max="100" step="0.1" required>
+          times the client’s 30-day average, once they have at least
+          <input type="number" name="unusual_min_history" min="1" max="50" required> earlier withdrawals.</div>
+      </div>
+      <div class="rule">
+        <label><input type="checkbox" name="near_limit_on">Near limit</label>
+        <div class="params">At least <input type="number" name="near_limit_percent" min="1" max="100" required>% of the withdrawal limit.</div>
+      </div>
+      <div class="rule">
+        <label><input type="checkbox" name="odd_hour_on">Odd hour</label>
+        <div class="params">From hour <input type="number" name="odd_start" min="0" max="23" required>
+          up to hour <input type="number" name="odd_end" min="0" max="24" required> (24-hour clock; may wrap past midnight).</div>
+      </div>
+    </section>
+    <section class="card">
+      <h2>Action</h2>
+      <label>Hold the money when
+        <select name="hold_at">
+          <option value="1">1 or more signs fire</option>
+          <option value="2">2 or more signs fire</option>
+          <option value="3">3 or more signs fire</option>
+          <option value="4">4 or more signs fire</option>
+          <option value="5">all 5 signs fire</option>
+          <option value="6">never (alerts only)</option>
+        </select></label>
+      <p class="note">Fewer signs than that, but at least one, raises an alert and the money goes out.</p>
+    </section>
+    <div class="actions">
+      <button type="submit" id="save" disabled>Save rules</button>
+      <button type="button" id="discard" disabled>Discard changes</button>
+      <button type="button" id="defaults">Fill in defaults</button>
+      <span id="message" role="status"></span>
+    </div>
+  </form>
+
+  <section class="card">
+    <h2>Effect on the past 60 days</h2>
+    <div class="wrap"><table id="effect"></table></div>
+    <p class="note">A preview only: it does not re-score history, so the alert map keeps the alerts as first recorded. The made-up fraud was seeded to fit the default rules, so real results would differ.</p>
+  </section>
+  <p class="note">Local demo: anyone with this page can change the rules. A real deployment needs logins and a record of who changed what.</p>
+</main>
+<script src="config.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+const db = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+const $ = id => document.getElementById(id);
+const form = $('rules');
+const DEFAULTS = { new_device_on: true, new_device_hours: 24, velocity_on: true, velocity_minutes: 30,
+  unusual_on: true, unusual_multiple: 3, unusual_min_history: 3, near_limit_on: true, near_limit_percent: 80,
+  odd_hour_on: true, odd_start: 0, odd_end: 5, hold_at: 2 };
+let saved, savedEffect;
+
+async function call(query) {
+  const { data, error } = await query;
+  if (error) throw new Error(error.message);
+  return data;
+}
+const preview = async rules => (await call(db.rpc('preview_fraud_rules', { p_rules: rules })))[0];
+
+function fillForm(rules) {
+  for (const [name, value] of Object.entries(rules)) {
+    const field = form.elements[name];
+    if (!field) continue;
+    if (field.type === 'checkbox') field.checked = value; else field.value = value;
+  }
+}
+function readForm() {
+  return Object.fromEntries(Object.keys(DEFAULTS).map(name => {
+    const field = form.elements[name];
+    return [name, field.type === 'checkbox' ? field.checked : Number(field.value)];
+  }));
+}
+const changed = () => Object.keys(DEFAULTS).some(k => readForm()[k] !== Number(saved[k]) && readForm()[k] !== saved[k]);
+
+function showEffect(draft) {
+  const money = v => '$' + Math.round(v).toLocaleString('en-US');
+  const count = (n, of) => `${Number(n).toLocaleString('en-US')} (${(100 * n / (of || 1)).toFixed(1)}%)`;
+  const rows = [
+    ['Fraud held', e => count(e.fraud_held, e.fraud_withdrawals)],
+    ['Fraud alerted only', e => count(e.fraud_alerted, e.fraud_withdrawals)],
+    ['Fraud missed', e => count(e.fraud_missed, e.fraud_withdrawals)],
+    ['Fraud money held', e => `${money(e.fraud_amount_held)} of ${money(e.fraud_amount)}`],
+    ['Honest withdrawals held', e => count(e.honest_held, e.honest_withdrawals)],
+    ['Honest withdrawals alerted', e => count(e.honest_alerted, e.honest_withdrawals)],
+    ['Alerts and holds per day', e => Math.round((+e.fraud_held + +e.fraud_alerted + +e.honest_held + +e.honest_alerted) / 60).toLocaleString('en-US')]
+  ];
+  const cell = (text, tag = 'td', className = '') => Object.assign(document.createElement(tag), { textContent: text, className });
+  const tr = (...cells) => { const row = document.createElement('tr'); row.append(...cells); return row; };
+  $('effect').replaceChildren(
+    tr(cell('', 'th'), cell('Saved rules', 'th'), ...(draft ? [cell('Your changes', 'th')] : [])),
+    ...rows.map(([label, read]) => tr(cell(label), cell(read(savedEffect)),
+      ...(draft ? [cell(read(draft), 'td', read(draft) !== read(savedEffect) ? 'changed' : '')] : []))));
+}
+
+let latest = 0, timer;
+async function update() {
+  for (const box of form.querySelectorAll('input[type=checkbox]'))
+    box.closest('.rule').classList.toggle('off', !box.checked);
+  const dirty = changed(), valid = form.checkValidity(), ticket = ++latest;
+  $('save').disabled = !dirty || !valid;
+  $('discard').disabled = !dirty;
+  if (!valid) { $('error').textContent = 'One of the values is out of range.'; return; }
+  try {
+    const draft = dirty ? await preview(readForm()) : null;
+    if (ticket !== latest) return;   // a newer edit is already on its way
+    $('error').textContent = '';
+    showEffect(draft);
+  } catch (err) { $('error').textContent = err.message; }
+}
+
+async function load() {
+  saved = await call(db.from('fraud_settings').select('*').single());
+  savedEffect = await preview({});
+  fillForm(saved);
+  update();
+}
+
+form.addEventListener('input', () => { $('message').textContent = ''; clearTimeout(timer); timer = setTimeout(update, 300); });
+form.addEventListener('submit', async e => {
+  e.preventDefault();
+  $('save').disabled = true;
+  try {
+    await call(db.rpc('save_fraud_rules', { p_rules: readForm() }));
+    await load();
+    $('message').textContent = 'Saved. New withdrawals use these rules.';
+  } catch (err) { $('error').textContent = err.message; update(); }
+});
+$('discard').onclick = () => { fillForm(saved); $('message').textContent = ''; update(); };
+$('defaults').onclick = () => { fillForm(DEFAULTS); $('message').textContent = ''; update(); };
+load().catch(err => { $('error').textContent = err.message; });
+</script>
+</body>
+</html>
