@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Policy Impact</title>
+<style>
+  :root {
+    color-scheme: light;
+    --page:#f9f9f7; --surface:#fcfcfb; --ink:#0b0b0b; --ink2:#52514e; --muted:#898781;
+    --grid:#e1e0d9; --border:rgba(11,11,11,.10); --good:#006300;
+    --affected:#2a78d6; --comparison:#eb6834; --in:#199e70; --out:#6250d6;
+    --real:#e34948; --false:#c3c2b7;
+    --band1:#86b6ef; --band2:#3987e5; --band3:#1c5cab; --band4:#0d366b;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --page:#0d0d0d; --surface:#1a1a19; --ink:#f0efec; --ink2:#c3c2b7;
+      --grid:#2c2c2a; --border:rgba(255,255,255,.10); --good:#0ca30c;
+      --affected:#3987e5; --comparison:#d95926; --in:#199e70; --out:#9085e9;
+      --real:#e66767; --false:#52514e;
+      --band1:#184f95; --band2:#2a78d6; --band3:#6da7ec; --band4:#cde2fb;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:24px 16px 48px; background:var(--page); color:var(--ink);
+         font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif; }
+  main { max-width:1100px; margin:0 auto; }
+  h1 { font-size:22px; margin:0 0 4px; } h2 { font-size:15px; margin:0; }
+  p { margin:0; color:var(--ink2); }
+  .tiles { display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); margin:20px 0 12px; }
+  .charts { display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr)); }
+  .card { background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:14px 16px; min-width:0; }
+  .label { color:var(--ink2); font-size:13px; }
+  .value { font-size:28px; font-weight:600; margin:2px 0; }
+  .note { font-size:12px; color:var(--muted); }
+  .ok { color:var(--good); }
+  .plot { position:relative; height:240px; margin-top:8px; }
+  .table-wrap { overflow-x:auto; margin-top:12px; }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  th,td { padding:6px 10px; text-align:right; border-bottom:1px solid var(--grid); white-space:nowrap; }
+  th:first-child,td:first-child { text-align:left; }
+  th { color:var(--ink2); font-weight:500; font-size:12px; }
+  #error { color:var(--real); margin-top:12px; }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="title">Policy impact</h1>
+  <p id="subtitle">Loading…</p>
+  <div id="error" role="alert"></div>
+  <section class="tiles" id="tiles"></section>
+  <section class="charts" id="charts"></section>
+  <section class="card" style="margin-top:12px">
+    <h2>All metrics: 30 days before vs 30 days after</h2>
+    <p class="note">Net effect = affected % change minus comparison % change, in points.</p>
+    <div class="table-wrap"><table id="table"></table></div>
+  </section>
+</main>
+<script src="config.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<script>
+const css = name => getComputedStyle(document.documentElement).getPropertyValue('--' + name).trim();
+const headers = { apikey: SUPABASE_ANON_KEY, Authorization: 'Bearer ' + SUPABASE_ANON_KEY };
+
+async function get(path) {
+  const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, { headers });
+  if (!res.ok) throw new Error(`${path.split('?')[0]}: ${res.status} ${await res.text()}`);
+  return res.json();
+}
+async function count(path) {
+  const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, { headers: { ...headers, Prefer: 'count=exact', Range: '0-0' } });
+  if (!res.ok) throw new Error(`count ${path}: ${res.status}`);
+  return Number(res.headers.get('content-range').split('/')[1]);
+}
+
+const money = v => {
+  const a = Math.abs(v), sign = v < 0 ? '−' : '';
+  if (a >= 1e6) return sign + '$' + (a / 1e6).toFixed(2) + 'M';
+  if (a >= 1e4) return sign + '$' + (a / 1e3).toFixed(1) + 'k';
+  return sign + '$' + Math.round(a).toLocaleString('en-US');
+};
+const pct = (v, d = 1) => (v * 100).toFixed(d) + '%';
+const num = v => Math.round(v).toLocaleString('en-US');
+const sum = (rows, key) => rows.reduce((t, r) => t + Number(r[key] || 0), 0);
+
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+function tile(label, value, note, noteClass = '') {
+  document.getElementById('tiles').append(el('div', { className: 'card' },
+    el('div', { className: 'label', textContent: label }),
+    el('div', { className: 'value', textContent: value }),
+    el('div', { className: 'note ' + noteClass, textContent: note })));
+}
+
+// dashed line between the last "before" week and the first "after" week
+const policyLine = {
+  id: 'policyLine',
+  afterDatasetsDraw(chart, _args, opts) {
+    const x = chart.scales.x, area = chart.chartArea, ctx = chart.ctx;
+    const px = (x.getPixelForValue(opts.index - 1) + x.getPixelForValue(opts.index)) / 2;
+    ctx.save();
+    ctx.strokeStyle = css('muted'); ctx.setLineDash([4, 4]); ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(px, area.top); ctx.lineTo(px, area.bottom); ctx.stroke();
+    ctx.fillStyle = css('ink2'); ctx.font = '11px system-ui'; ctx.fillText(opts.label, px + 5, area.top + 10);
+    ctx.restore();
+  }
+};
+
+function chart(title, note, { type = 'line', labels, datasets, format, stacked = false, marker, range = {} }) {
+  const canvas = el('canvas', { role: 'img', ariaLabel: title });
+  document.getElementById('charts').append(el('div', { className: 'card' },
+    el('h2', { textContent: title }),
+    el('p', { className: 'note', textContent: note }),
+    el('div', { className: 'plot' }, canvas)));
+  new Chart(canvas, {
+    type,
+    data: {
+      labels,
+      datasets: datasets.map(d => type === 'line'
+        ? { borderColor: css(d.color), backgroundColor: css(d.color), borderWidth: 2, pointRadius: 4,
+            pointHoverRadius: 6, borderDash: d.dash, label: d.label, data: d.data }
+        : { backgroundColor: css(d.color), borderColor: css('surface'), borderWidth: { top: 2 },
+            maxBarThickness: 34, label: d.label, data: d.data })
+    },
+    options: {
+      maintainAspectRatio: false, animation: false,
+      interaction: { mode: 'index', intersect: false },
+      plugins: {
+        legend: { display: datasets.length > 1, labels: { color: css('ink2'), boxWidth: 12, boxHeight: 12 } },
+        tooltip: { callbacks: { label: c => ` ${c.dataset.label}: ${format(c.parsed.y)}` } },
+        policyLine: marker
+      },
+      scales: {
+        x: { stacked, grid: { display: false }, border: { color: css('grid') }, ticks: { color: css('muted') } },
+        y: { stacked, beginAtZero: true, ...range, grid: { color: css('grid') }, border: { display: false },
+             ticks: { color: css('muted'), callback: v => format(v) } }
+      }
+    },
+    plugins: [policyLine]
+  });
+}
+
+async function main() {
+  const [[policy], summary, [net], daily, liquidity, sizes, satisfaction, nAffected, nOther] = await Promise.all([
+    get('policy?select=*'),
+    get('impact_summary?select=*&order=sort'),
+    get('net_impact?select=*'),
+    get('daily_client_metrics?select=*&order=day'),
+    get('daily_liquidity?select=*&order=day'),
+    get('withdrawal_size_distribution?select=*'),
+    get('client_satisfaction?select=*'),
+    count('client_cohorts?select=client_id&cohort=eq.affected'),
+    count('client_cohorts?select=client_id&cohort=eq.unaffected')
+  ]);
+  const metric = Object.fromEntries(summary.map(r => [r.metric, r]));
+
+  document.getElementById('title').textContent =
+    `${policy.name}: $${num(policy.old_limit)} → $${num(policy.new_limit)}`;
+  document.getElementById('subtitle').textContent =
+    `Effective ${policy.effective_date}. ${num(nAffected)} affected clients vs ${num(nOther)} in the comparison group. Synthetic demo data.`;
+
+  // ---- headline tiles ----
+  const flow = Number(net.deposit_flow_change);
+  tile('Net money flow, affected', (flow >= 0 ? '+' : '') + money(flow), 'Change over 30 days vs the 30 before');
+  const under = Number(net.ldr_after) <= Number(net.target_ldr);
+  tile('Loan-to-deposit ratio', pct(net.ldr_after), `${under ? '✓ Under' : '⚠ Over'} ${pct(net.target_ldr, 0)} target · was ${pct(net.ldr_before)}`, under ? 'ok' : '');
+  tile('Fine revenue', money(metric.fine_revenue.affected_after), `Affected clients · was ${money(metric.fine_revenue.affected_before)}`);
+  tile('Complaints', num(metric.complaints.affected_after), `Affected clients · was ${num(metric.complaints.affected_before)}`);
+  tile('Account closures', num(metric.account_closures.affected_after), `Affected clients · was ${num(metric.account_closures.affected_before)}`);
+  tile('Retained deposits', money(net.retained_value), 'Closures avoided × avg balance. Not income.');
+
+  // ---- weekly buckets aligned to the policy date; leftover days join the end weeks ----
+  const WEEKS = [-4, -3, -2, -1, 0, 1, 2, 3];
+  const dayMs = 864e5, effective = Date.parse(policy.effective_date);
+  const bucket = day => Math.max(-4, Math.min(3, Math.floor((Date.parse(day) - effective) / dayMs / 7)));
+  const labels = WEEKS.map(w => new Date(effective + w * 7 * dayMs)
+    .toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }));
+  const pick = (rows, key, w, cohort) => rows.filter(r => bucket(r[key]) === w && (!cohort || r.cohort === cohort));
+  const days = WEEKS.map(w => pick(daily, 'day', w, 'affected').length);
+  const marker = { index: 4, label: `limit → $${num(policy.new_limit)}` };
+
+  const byCohort = fn => [
+    { label: 'Affected', color: 'affected', data: WEEKS.map((w, i) => fn(w, i, 'affected', nAffected)) },
+    { label: 'Comparison', color: 'comparison', data: WEEKS.map((w, i) => fn(w, i, 'unaffected', nOther)) }
+  ];
+
+  chart('Over-limit rate', 'Share of withdrawal attempts over the limit in force', {
+    labels, marker, format: v => pct(v),
+    datasets: byCohort((w, _i, c) => {
+      const r = pick(daily, 'day', w, c);
+      return sum(r, 'over_limit_count') / (sum(r, 'attempts') || 1);
+    })
+  });
+  chart('Average withdrawal', 'Approved withdrawals', {
+    labels, marker, format: money,
+    datasets: byCohort((w, _i, c) => {
+      const r = pick(daily, 'day', w, c);
+      return sum(r, 'approved_outflow') / (sum(r, 'approved_count') || 1);
+    })
+  });
+  chart('Money in and out, affected clients', 'Average per day', {
+    labels, marker, format: money,
+    datasets: [
+      { label: 'Contributions in', color: 'in', data: WEEKS.map((w, i) => sum(pick(liquidity, 'day', w, 'affected'), 'contributions_in') / days[i]) },
+      { label: 'Withdrawals out', color: 'out', data: WEEKS.map((w, i) => sum(pick(liquidity, 'day', w, 'affected'), 'withdrawals_out') / days[i]) }
+    ]
+  });
+  const lastOfWeek = WEEKS.map(w => pick(liquidity, 'day', w, 'affected').at(-1));
+  chart('Loan-to-deposit ratio', 'Whole bank, end of each week', {
+    labels, marker, format: v => pct(v), range: { beginAtZero: false, suggestedMin: 0.7, suggestedMax: 0.9 },
+    datasets: [
+      { label: 'Ratio', color: 'affected', data: lastOfWeek.map(r => Number(r.loan_to_deposit_ratio)) },
+      { label: 'Target', color: 'muted', dash: [6, 4], data: lastOfWeek.map(r => Number(r.target_ldr)) }
+    ]
+  });
+  const bands = [...new Set(sizes.map(r => r.size_band))].sort();
+  chart('Withdrawal sizes, affected clients', 'Approved withdrawals per day', {
+    type: 'bar', stacked: true, labels, marker, format: v => num(v),
+    datasets: bands.map(band => ({
+      label: band.slice(3), color: 'band' + band[0],
+      data: WEEKS.map((w, i) => sum(pick(sizes, 'week_start', w, 'affected').filter(r => r.size_band === band), 'approved_count') / days[i])
+    }))
+  });
+  const perHundred = key => byCohort((w, i, c, size) =>
+    sum(pick(satisfaction, 'week_start', w, c), key) / days[i] * 7 / size * 100);
+  chart('Complaints', 'Per 100 clients per week', { labels, marker, format: v => v.toFixed(1), datasets: perHundred('complaints') });
+  chart('Support tickets', 'Per 100 clients per week', { labels, marker, format: v => v.toFixed(1), datasets: perHundred('tickets') });
+  chart('Fraud flags, all clients', 'Flags per day, graded against confirmed cases', {
+    type: 'bar', stacked: true, labels, marker, format: v => v.toFixed(v % 1 ? 1 : 0),
+    datasets: [
+      { label: 'Real fraud', color: 'real', data: WEEKS.map((w, i) => { const r = pick(daily, 'day', w); return (sum(r, 'fraud_flags') - sum(r, 'false_positive_flags')) / days[i]; }) },
+      { label: 'False alarm', color: 'false', data: WEEKS.map((w, i) => sum(pick(daily, 'day', w), 'false_positive_flags') / days[i]) }
+    ]
+  });
+
+  // ---- full table ----
+  const isMoney = /revenue|avg_withdrawal|outflow|inflow|contribution$|net_flow|deposit|loss/;
+  const isRate = /rate$|recall/;
+  const value = (m, v) => v === null ? '–'
+    : isRate.test(m) ? pct(v) : isMoney.test(m) ? money(v)
+    : m.includes('frustration') || m.includes('per_') ? Number(v).toFixed(2) : num(v);
+  const change = v => v === null ? '–' : (Number(v) > 0 ? '+' : '') + Number(v).toLocaleString('en-US') + '%';
+  const table = document.getElementById('table');
+  table.append(el('tr', {}, ...['Metric', 'Affected before', 'Affected after', 'Change', 'Comparison before', 'Comparison after', 'Change', 'Net effect']
+    .map(h => el('th', { textContent: h }))));
+  for (const r of summary) {
+    const name = r.metric.replaceAll('_', ' ');
+    table.append(el('tr', {}, ...[
+      name[0].toUpperCase() + name.slice(1),
+      value(r.metric, r.affected_before), value(r.metric, r.affected_after), r.metric === 'net_flow' ? '–' : change(r.affected_pct_change),
+      value(r.metric, r.unaffected_before), value(r.metric, r.unaffected_after), r.metric === 'net_flow' ? '–' : change(r.unaffected_pct_change),
+      r.net_effect_pts === null || r.metric === 'net_flow' ? '–' : Number(r.net_effect_pts).toLocaleString('en-US')
+    ].map(t => el('td', { textContent: t }))));
+  }
+}
+
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => location.reload());
+main().catch(err => {
+  document.getElementById('subtitle').textContent = 'Could not load data. Is Supabase running?';
+  document.getElementById('error').textContent = err.message;
+});
+</script>
+</body>
+</html>
