@@ -72,6 +72,22 @@ To rebuild the data and restore the default rules:
 npx supabase@latest db reset
 ```
 
+## Deploy
+
+**Database (hosted Supabase):** apply the migrations and demo data once.
+
+```bash
+npx supabase@latest login
+npx supabase@latest link --project-ref <your-project-ref>
+npx supabase@latest db push --include-seed
+```
+
+**Pages (Vercel):** import this repository and add two environment variables,
+`SUPABASE_URL` and `SUPABASE_ANON_KEY` (the anon or publishable key, never a
+secret key). `vercel.json` handles the rest.
+
+A deployed copy is open to anyone who has the address. See Limits below.
+
 ## Layout
 
 | Path | Contents |
