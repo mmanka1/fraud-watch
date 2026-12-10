@@ -38,6 +38,13 @@ select setval(pg_get_serial_sequence('public.clients', 'id'), 2000);
 insert into public.bank_position (id, loan_book_total, target_ldr)
 select 1, round(0.78 * sum(opening_balance)), 0.85 from public.clients;
 
+-- made-up countries, assigned independently of behavior (so they carry no real pattern)
+update public.clients
+set country = case when b < 50 then 'Canada' when b < 75 then 'United States'
+                   when b < 87 then 'United Kingdom' when b < 94 then 'Germany' else 'India' end
+from (select id, abs(hashtext('country:' || id)) % 100 as b from public.clients) x
+where x.id = clients.id;
+
 -- one row per client per day of the 60-day window
 create temp table grid as
 select p.client_id, p.heavy, current_date - 60 + d as day, d >= 30 as post

@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Alert Map</title>
+<style>
+  :root { color-scheme: light; --page:#f9f9f7; --surface:#fcfcfb; --ink:#0b0b0b; --ink2:#52514e;
+    --muted:#898781; --grid:#e1e0d9; --border:rgba(11,11,11,.12); }
+  @media (prefers-color-scheme: dark) {
+    :root { color-scheme: dark; --page:#0d0d0d; --surface:#1a1a19; --ink:#f0efec; --ink2:#c3c2b7;
+      --grid:#2c2c2a; --border:rgba(255,255,255,.14); }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; padding:24px 16px 48px; background:var(--page); color:var(--ink);
+         font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif; }
+  main { max-width:1100px; margin:0 auto; }
+  h1 { font-size:22px; margin:0; } h2 { font-size:15px; margin:0 0 8px; }
+  a { color:inherit; }
+  .bar { display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; justify-content:space-between; }
+  .note { font-size:12px; color:var(--muted); margin:4px 0 0; }
+  select { font:inherit; color:var(--ink); background:var(--surface); border:1px solid var(--border);
+           border-radius:8px; padding:5px 8px; }
+  .card { background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:14px 16px;
+          margin-top:12px; min-width:0; }
+  #plot { height:min(70vh, 640px); min-height:420px; }
+  .wrap { overflow-x:auto; }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  th,td { padding:7px 10px; text-align:right; border-bottom:1px solid var(--grid); white-space:nowrap; }
+  th:first-child,td:first-child { text-align:left; }
+  th { font-size:12px; color:var(--ink2); font-weight:500; }
+  #error { color:#d03b3b; }
+</style>
+</head>
+<body>
+<main>
+  <div class="bar">
+    <h1>Alert map</h1>
+    <div class="bar"><a href="fraud.html">Fraud watch →</a><a href="index.html">Policy impact →</a></div>
+  </div>
+  <p class="note" id="subtitle">Loading…</p>
+  <p id="error" role="alert"></p>
+  <div class="card">
+    <label>Show
+      <select id="filter">
+        <option value="all">All alerts</option>
+        <option value="high">Held (2+ warning signs)</option>
+        <option value="fraud">Confirmed fraud only</option>
+      </select>
+    </label>
+    <p class="note">Drag to rotate, scroll to zoom, hover a dot for details. Dot size: withdrawals in the last 30 days. Darker or brighter color: more of them already alerted.</p>
+    <div id="plot"></div>
+  </div>
+  <section class="card"><h2>By country</h2><div class="wrap"><table id="table"></table></div>
+    <p class="note">Countries are made up and assigned at random. Country is not used to score withdrawals.</p></section>
+</main>
+<script src="config.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/plotly.js-gl3d-dist-min@2.35.2/plotly-gl3d.min.js"></script>
+<script>
+const db = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+const $ = id => document.getElementById(id);
+const css = name => getComputedStyle(document.documentElement).getPropertyValue('--' + name).trim();
+const dark = matchMedia('(prefers-color-scheme: dark)');
+const money = v => '$' + Math.round(v).toLocaleString('en-US');
+const NAMES = { new_device: 'New device', velocity: 'Rapid repeat', unusual_amount: 'Unusual amount',
+                near_limit: 'Near limit', odd_hour: 'Odd hour' };
+let alerts = [];
+
+// the API returns at most 1,000 rows at a time
+async function load() {
+  const rows = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await db.from('alert_points').select('*').order('id').range(from, from + 999);
+    if (error) throw new Error(error.message);
+    rows.push(...data);
+    if (data.length < 1000) return rows;
+  }
+}
+
+function draw() {
+  const filter = $('filter').value;
+  const shown = alerts.filter(a => filter === 'all' || (filter === 'high' ? a.risk_level === 'high' : a.confirmed_fraud));
+  const countries = [...new Set(alerts.map(a => a.country))].sort();
+  const ramp = dark.matches ? ['#184f95', '#2a78d6', '#6da7ec', '#cde2fb'] : ['#9ec5f4', '#5598e7', '#256abf', '#0d366b'];
+  const axis = (title, extra = {}) => ({ title: { text: title }, color: css('ink2'), gridcolor: css('grid'),
+                                         zerolinecolor: css('grid'), showbackground: false, ...extra });
+
+  Plotly.react('plot', [{
+    type: 'scatter3d', mode: 'markers',
+    x: shown.map(a => Number(a.tenure_years)),
+    // small fixed offset so dots in one country lane do not sit on top of each other
+    y: shown.map(a => countries.indexOf(a.country) + ((a.id * 37) % 100 / 100 - 0.5) * 0.5),
+    z: shown.map(a => Number(a.amount)),
+    text: shown.map(a => [
+      `<b>Client #${a.client_id}</b> · ${a.country}`,
+      `Client for ${Number(a.tenure_years).toFixed(1)} years`,
+      `Amount: ${money(a.amount)}`,
+      `Withdrawals, last 30 days: ${a.txns_30d}`,
+      `Already alerted: ${a.prior_alerts}`,
+      a.signals.map(s => NAMES[s] || s).join(', '),
+      (a.status === 'held' ? 'On hold' : a.risk_level === 'high' ? 'High risk' : 'Alert') + (a.confirmed_fraud ? ' · confirmed fraud' : '')
+    ].join('<br>')),
+    hoverinfo: 'text',
+    marker: {
+      size: shown.map(a => 3 + Math.sqrt(a.txns_30d) * 1.8),
+      color: shown.map(a => a.prior_alerts),
+      colorscale: ramp.map((c, i) => [i / (ramp.length - 1), c]),
+      cmin: 0, cmax: Math.max(1, ...alerts.map(a => a.prior_alerts)),
+      opacity: 0.85, line: { width: 0 },
+      colorbar: { title: { text: 'Already<br>alerted' }, thickness: 12, len: 0.6, tickfont: { color: css('ink2') } }
+    }
+  }], {
+    uirevision: 'keep',   // keep the camera where the viewer left it
+    margin: { l: 40, r: 0, t: 0, b: 0 },
+    paper_bgcolor: 'rgba(0,0,0,0)',
+    font: { family: 'system-ui, sans-serif', color: css('ink2') },
+    scene: {
+      xaxis: axis('Years as client'),
+      yaxis: axis('Country', { tickvals: countries.map((_, i) => i), ticktext: countries }),
+      zaxis: axis('Amount ($)', { tickprefix: '$' }),
+      aspectmode: 'manual', aspectratio: { x: 1, y: 0.9, z: 0.7 },
+      camera: { eye: { x: 1.5, y: -1.5, z: 0.7 }, center: { x: 0, y: 0, z: -0.1 } }
+    }
+  }, { responsive: true, displaylogo: false });
+
+  const table = $('table');
+  const row = (cells, tag = 'td') => {
+    const tr = document.createElement('tr');
+    for (const c of cells) tr.append(Object.assign(document.createElement(tag), { textContent: c }));
+    table.append(tr);
+  };
+  table.replaceChildren();
+  row(['Country', 'Alerts', 'Held', 'Confirmed fraud', 'Average amount', 'Average years as client'], 'th');
+  for (const country of countries) {
+    const group = shown.filter(a => a.country === country);
+    const avg = key => group.reduce((t, a) => t + Number(a[key]), 0) / (group.length || 1);
+    row([country, group.length, group.filter(a => a.risk_level === 'high').length,
+         group.filter(a => a.confirmed_fraud).length, money(avg('amount')), avg('tenure_years').toFixed(1)]);
+  }
+}
+
+async function refresh() {
+  try {
+    alerts = await load();
+    $('subtitle').textContent = `${alerts.length.toLocaleString('en-US')} alerts from the last 30 days and the live demo. Synthetic data.`;
+    $('error').textContent = '';
+    draw();
+  } catch (err) {
+    $('error').textContent = err.message;
+  }
+}
+
+$('filter').onchange = draw;
+dark.addEventListener('change', draw);
+let timer;
+db.channel('alert-map')
+  .on('postgres_changes', { event: '*', schema: 'public', table: 'withdrawal_attempts' },
+      () => { clearTimeout(timer); timer = setTimeout(refresh, 800); })
+  .subscribe();
+refresh();
+</script>
+</body>
+</html>
