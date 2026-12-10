@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fraud Watch</title>
+<style>
+  :root { color-scheme: light; --page:#f9f9f7; --surface:#fcfcfb; --ink:#0b0b0b; --ink2:#52514e;
+    --muted:#898781; --grid:#e1e0d9; --border:rgba(11,11,11,.12); --good:#0ca30c; --warn:#fab219; --crit:#d03b3b; }
+  @media (prefers-color-scheme: dark) {
+    :root { color-scheme: dark; --page:#0d0d0d; --surface:#1a1a19; --ink:#f0efec; --ink2:#c3c2b7;
+      --grid:#2c2c2a; --border:rgba(255,255,255,.14); }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; padding:24px 16px 48px; background:var(--page); color:var(--ink);
+         font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif; }
+  main { max-width:1100px; margin:0 auto; }
+  h1 { font-size:22px; margin:0; } h2 { font-size:15px; margin:0 0 8px; }
+  a { color:inherit; }
+  .bar { display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; justify-content:space-between; }
+  .note { font-size:12px; color:var(--muted); margin:0; }
+  button { font:inherit; color:var(--ink); background:var(--surface); border:1px solid var(--border);
+           border-radius:8px; padding:6px 12px; cursor:pointer; }
+  button:disabled { opacity:.5; cursor:wait; }
+  .actions { display:flex; flex-wrap:wrap; gap:8px; margin:16px 0; }
+  .tiles { display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); }
+  .card { background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:14px 16px;
+          margin-top:12px; min-width:0; }
+  .tiles .card { margin:0; }
+  .value { font-size:28px; font-weight:600; font-variant-numeric:tabular-nums; }
+  .wrap { overflow-x:auto; }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  th,td { padding:8px 10px; text-align:left; border-bottom:1px solid var(--grid); white-space:nowrap; }
+  th { font-size:12px; color:var(--ink2); font-weight:500; }
+  .signs { display:flex; flex-wrap:wrap; gap:4px; white-space:normal; min-width:130px; }
+  .chip { display:inline-block; white-space:nowrap; border:1px solid var(--border); border-radius:99px; padding:0 8px;
+          font-size:12px; }
+  .dot { font-weight:700; margin-right:4px; }
+  .good { color:var(--good); } .warn { color:var(--warn); } .crit { color:var(--crit); }
+  #error { color:var(--crit); }
+</style>
+</head>
+<body>
+<main>
+  <div class="bar">
+    <h1>Fraud watch</h1>
+    <div class="bar"><span id="live" role="status">Connecting…</span><a href="index.html">Policy impact →</a></div>
+  </div>
+  <p class="note">Each withdrawal is scored before it is saved. One warning sign raises an alert; two or more hold the money. Synthetic demo data.</p>
+  <div class="actions">
+    <button id="normal">Simulate normal withdrawal</button>
+    <button id="attack">Simulate attack</button>
+    <button id="reset">Reset demo</button>
+  </div>
+  <p id="error" role="alert"></p>
+  <section class="tiles" id="tiles"></section>
+  <section class="card"><h2>On hold, waiting for an analyst</h2><div class="wrap"><table id="held"></table></div></section>
+  <section class="card"><h2>Live withdrawals</h2><div class="wrap"><table id="feed"></table></div></section>
+  <section class="card">
+    <h2>Rules on the past 60 days</h2>
+    <div class="wrap"><table id="score"></table></div>
+    <p class="note">The made-up fraud was seeded with these warning signs, so this shows the mechanism, not real-world accuracy.</p>
+  </section>
+</main>
+<script src="config.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+const db = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+const $ = id => document.getElementById(id);
+const money = v => '$' + Number(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const NAMES = { new_device: 'New device', velocity: 'Rapid repeat', unusual_amount: 'Unusual amount',
+                near_limit: 'Near limit', odd_hour: 'Odd hour' };
+
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+function fill(id, headings, rows, empty) {
+  const table = $(id);
+  table.replaceChildren(el('tr', {}, ...headings.map(h => el('th', { textContent: h }))));
+  if (!rows.length) table.append(el('tr', {}, el('td', { colSpan: headings.length, className: 'note', textContent: empty })));
+  for (const cells of rows) table.append(el('tr', {}, ...cells.map(c => el('td', {}, c))));
+}
+const state = (icon, cls, text) => el('span', {}, el('span', { className: 'dot ' + cls, textContent: icon }), text);
+function outcome(w) {
+  if (w.status === 'held') return state('❚❚', 'warn', 'Held');
+  if (w.status === 'blocked') return state('✕', 'crit', 'Blocked');
+  if (w.reviewed_at) return state('✓', 'good', 'Released');
+  if (w.risk_level === 'medium') return state('⚠', 'warn', 'Paid, alert');
+  return state('✓', 'good', 'Paid');
+}
+const chips = w => el('span', { className: 'signs' }, ...(w.signals.length
+  ? w.signals.map(s => el('span', { className: 'chip', textContent: NAMES[s] || s }))
+  : ['–']));
+const time = w => new Date(w.requested_at).toLocaleTimeString('en-US');
+
+async function check(query) {
+  const { data, error } = await query;
+  if (error) throw new Error(error.message);
+  return data;
+}
+const show = err => { $('error').textContent = err ? err.message : ''; };
+
+async function review(id, decision, button) {
+  button.disabled = true;
+  try { await check(db.rpc('review_withdrawal', { p_id: id, p_decision: decision })); show(); }
+  catch (err) { show(err); }
+  await refresh();
+}
+
+let refreshing = false, again = false;
+async function refresh() {
+  if (refreshing) { again = true; return; }
+  refreshing = true;
+  try {
+    const [rows, [score]] = await Promise.all([
+      check(db.from('withdrawal_attempts').select('*').eq('is_live', true).order('id', { ascending: false }).limit(100)),
+      check(db.from('fraud_scorecard').select('*'))
+    ]);
+    const held = rows.filter(w => w.status === 'held');
+    const total = list => money(list.reduce((t, w) => t + Number(w.amount), 0));
+    const tile = (label, list) => el('div', { className: 'card' },
+      el('div', { className: 'note', textContent: label }),
+      el('div', { className: 'value', textContent: list.length }),
+      el('div', { className: 'note', textContent: total(list) }));
+    $('tiles').replaceChildren(
+      tile('On hold', held),
+      tile('Alerts (paid)', rows.filter(w => w.risk_level === 'medium' && !w.reviewed_at)),
+      tile('Blocked', rows.filter(w => w.status === 'blocked')),
+      tile('Released', rows.filter(w => w.reviewed_at && w.status !== 'blocked')));
+
+    fill('held', ['Time', 'Client', 'Amount', 'Warning signs', 'Decision'], held.map(w => {
+      const release = el('button', { textContent: 'Release' });
+      const block = el('button', { textContent: 'Block' });
+      release.onclick = () => review(w.id, 'release', release);
+      block.onclick = () => review(w.id, 'block', block);
+      return [time(w), '#' + w.client_id, money(w.amount), chips(w), el('span', {}, release, ' ', block)];
+    }), 'Nothing on hold.');
+
+    fill('feed', ['Time', 'Client', 'Amount', 'Outcome', 'Warning signs', 'Device'],
+      rows.map(w => [time(w), '#' + w.client_id, money(w.amount), outcome(w), chips(w), w.device_id]),
+      'No live withdrawals yet. Use the buttons above.');
+
+    const share = (n, of) => `${n.toLocaleString('en-US')} (${(100 * n / (of || 1)).toFixed(1)}%)`;
+    fill('score', ['Past withdrawals', 'Total', 'Held', 'Alert only', 'No flag'], [
+      ['Confirmed fraud', score.fraud_withdrawals, share(score.fraud_held, score.fraud_withdrawals),
+        share(score.fraud_alerted, score.fraud_withdrawals), share(score.fraud_missed, score.fraud_withdrawals)],
+      ['Honest', score.honest_withdrawals.toLocaleString('en-US'), share(score.honest_held, score.honest_withdrawals),
+        share(score.honest_alerted, score.honest_withdrawals),
+        share(score.honest_withdrawals - score.honest_held - score.honest_alerted, score.honest_withdrawals)],
+      ['Fraud money', money(score.fraud_amount), money(score.fraud_amount_held), '–', '–']
+    ], '');
+  } catch (err) {
+    show(err);
+  } finally {
+    refreshing = false;
+    if (again) { again = false; refresh(); }
+  }
+}
+
+async function run(button, action) {
+  const buttons = document.querySelectorAll('.actions button');
+  buttons.forEach(b => b.disabled = true);
+  try { show(); await action(); } catch (err) { show(err); }
+  buttons.forEach(b => b.disabled = false);
+  refresh();
+}
+const pause = ms => new Promise(done => setTimeout(done, ms));
+
+$('normal').onclick = e => run(e.target, () => check(db.rpc('simulate_withdrawal')));
+$('attack').onclick = e => run(e.target, async () => {
+  const first = await check(db.rpc('simulate_withdrawal', { p_attack: true, p_step: 1 }));
+  for (const step of [2, 3]) {
+    refresh();
+    await pause(1500);
+    await check(db.rpc('simulate_withdrawal',
+      { p_attack: true, p_client: first.client_id, p_device: first.device_id, p_step: step }));
+  }
+});
+$('reset').onclick = e => run(e.target, () => check(db.rpc('reset_live_demo')));
+
+// Realtime pushes changes; if it drops, fall back to polling.
+let connected = false;
+db.channel('withdrawals')
+  .on('postgres_changes', { event: '*', schema: 'public', table: 'withdrawal_attempts' }, () => refresh())
+  .subscribe(status => {
+    connected = status === 'SUBSCRIBED';
+    $('live').replaceChildren(connected ? state('●', 'good', 'Live') : state('○', 'warn', 'Reconnecting, checking every 3s'));
+    if (connected) refresh();
+  });
+setInterval(() => { if (!connected) refresh(); }, 3000);
+refresh();
+</script>
+</body>
+</html>
