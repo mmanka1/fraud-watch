@@ -30,6 +30,10 @@
   .card { background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:14px 16px;
           margin-top:12px; min-width:0; }
   #plot { height:min(70vh, 640px); min-height:420px; }
+  .pair { display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr)); }
+  .pair > div { min-width:0; }
+  .pair h3 { font-size:14px; margin:8px 0 0; }
+  #before, #after { height:440px; }
   .wrap { overflow-x:auto; }
   table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
   th,td { padding:7px 10px; text-align:right; border-bottom:1px solid var(--grid); white-space:nowrap; }
@@ -42,7 +46,7 @@
 <main>
   <div class="bar">
     <h1>Alert map</h1>
-    <div class="bar"><a href="fraud.html">Fraud watch →</a><a href="index.html">Policy impact →</a></div>
+    <div class="bar"><a href="fraud.html">Fraud watch →</a></div>
   </div>
   <p class="note" id="subtitle">Loading…</p>
   <p id="error" role="alert"></p>
@@ -64,6 +68,15 @@
     <p class="note">Drag to rotate, scroll to zoom, hover a dot for details. Dot size: withdrawals in the last 30 days. Darker or brighter color: more of them already alerted.</p>
     <div id="plot"></div>
   </div>
+  <section class="card">
+    <h2>Before and after the limit change</h2>
+    <p class="note">Same axes and filters as above, with matching scales; rotating one rotates the other. Here, dot size and color count only earlier withdrawals in the same 30 days.</p>
+    <div class="pair">
+      <div><h3 id="before-title">Before</h3><div id="before"></div></div>
+      <div><h3 id="after-title">After</h3><div id="after"></div></div>
+    </div>
+    <p class="note">The "near limit" sign starts at 80% of the limit, so it moved from $4,000 to $8,000. The earliest "before" days have little history to judge against, so those alerts are undercounted.</p>
+  </section>
   <section class="card"><h2>Matching alerts</h2><div class="wrap"><table id="results"></table></div>
     <p class="note">Newest 50. Names and IP addresses are made up.</p></section>
   <section class="card"><h2>By country</h2><div class="wrap"><table id="table"></table></div>
@@ -80,13 +93,13 @@ const dark = matchMedia('(prefers-color-scheme: dark)');
 const money = v => '$' + Math.round(v).toLocaleString('en-US');
 const NAMES = { new_device: 'New device', velocity: 'Rapid repeat', unusual_amount: 'Unusual amount',
                 near_limit: 'Near limit', odd_hour: 'Odd hour' };
-let alerts = [];
+let alerts = [], periods = [], policy;
 
 // the API returns at most 1,000 rows at a time
-async function load() {
+async function load(view) {
   const rows = [];
   for (let from = 0; ; from += 1000) {
-    const { data, error } = await db.from('alert_points').select('*').order('id').range(from, from + 999);
+    const { data, error } = await db.from(view).select('*').order('id').range(from, from + 999);
     if (error) throw new Error(error.message);
     rows.push(...data);
     if (data.length < 1000) return rows;
@@ -94,13 +107,13 @@ async function load() {
 }
 
 // "785" or "#785" is an exact client ID; anything else is part of a name
-function matching() {
+function matching(rows) {
   const filter = $('filter').value, country = $('country').value;
   const query = $('search').value.trim().toLowerCase(), ip = $('ip').value.trim();
   const min = $('min').value === '' ? -Infinity : Number($('min').value);
   const max = $('max').value === '' ? Infinity : Number($('max').value);
   const id = /^#?\d+$/.test(query) ? Number(query.replace('#', '')) : null;
-  return alerts.filter(a =>
+  return rows.filter(a =>
     (filter === 'all' || (filter === 'high' ? a.risk_level === 'high' : a.confirmed_fraud))
     && (!query || (id !== null ? a.client_id === id : a.client_name.toLowerCase().includes(query)))
     && (!country || a.country === country)
@@ -108,35 +121,12 @@ function matching() {
     && (!ip || (a.ip_address || '').startsWith(ip)));
 }
 
-function listResults(shown) {
-  const table = $('results');
-  const row = (cells, tag = 'td') => {
-    const tr = document.createElement('tr');
-    for (const c of cells) tr.append(Object.assign(document.createElement(tag), { textContent: c }));
-    table.append(tr);
-  };
-  table.replaceChildren();
-  row(['When', 'Client', 'ID', 'Country', 'IP address', 'Amount', 'Warning signs'], 'th');
-  [...shown].sort((a, b) => Date.parse(b.requested_at) - Date.parse(a.requested_at)).slice(0, 50).forEach(a => row([
-    new Date(a.requested_at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }),
-    a.client_name, '#' + a.client_id, a.country, a.ip_address, money(a.amount),
-    a.signals.map(s => NAMES[s] || s).join(', ')
-  ]));
-}
-
-function draw() {
-  const shown = matching();
-  const clients = new Set(shown.map(a => a.client_id)).size;
-  $('matches').textContent = shown.length
-    ? `${shown.length.toLocaleString('en-US')} ${shown.length === 1 ? 'alert' : 'alerts'} from ${clients.toLocaleString('en-US')} ${clients === 1 ? 'client' : 'clients'}.`
-    : 'No alerts match. Clients without any alert do not appear here.';
-  listResults(shown);
-  const countries = [...new Set(alerts.map(a => a.country))].sort();
+function plot3d(target, shown, countries, maxPrior, ranges = {}) {
   const ramp = dark.matches ? ['#184f95', '#2a78d6', '#6da7ec', '#cde2fb'] : ['#9ec5f4', '#5598e7', '#256abf', '#0d366b'];
   const axis = (title, extra = {}) => ({ title: { text: title }, color: css('ink2'), gridcolor: css('grid'),
                                          zerolinecolor: css('grid'), showbackground: false, ...extra });
 
-  Plotly.react('plot', [{
+  Plotly.react(target, [{
     type: 'scatter3d', mode: 'markers',
     x: shown.map(a => Number(a.tenure_years)),
     // small fixed offset so dots in one country lane do not sit on top of each other
@@ -157,7 +147,7 @@ function draw() {
       size: shown.map(a => 3 + Math.sqrt(a.txns_30d) * 1.8),
       color: shown.map(a => a.prior_alerts),
       colorscale: ramp.map((c, i) => [i / (ramp.length - 1), c]),
-      cmin: 0, cmax: Math.max(1, ...alerts.map(a => a.prior_alerts)),
+      cmin: 0, cmax: maxPrior,
       opacity: 0.85, line: { width: 0 },
       colorbar: { title: { text: 'Already<br>alerted' }, thickness: 12, len: 0.6, tickfont: { color: css('ink2') } }
     }
@@ -167,13 +157,66 @@ function draw() {
     paper_bgcolor: 'rgba(0,0,0,0)',
     font: { family: 'system-ui, sans-serif', color: css('ink2') },
     scene: {
-      xaxis: axis('Years as client'),
-      yaxis: axis('Country', { tickvals: countries.map((_, i) => i), ticktext: countries }),
-      zaxis: axis('Amount ($)', { tickprefix: '$' }),
+      xaxis: axis('Years as client', ranges.x ? { range: ranges.x } : {}),
+      yaxis: axis('Country', { tickvals: countries.map((_, i) => i), ticktext: countries, range: [-0.5, countries.length - 0.5] }),
+      zaxis: axis('Amount ($)', { tickprefix: '$', ...(ranges.z ? { range: ranges.z } : {}) }),
       aspectmode: 'manual', aspectratio: { x: 1, y: 0.9, z: 0.7 },
       camera: { eye: { x: 1.5, y: -1.5, z: 0.7 }, center: { x: 0, y: 0, z: -0.1 } }
     }
   }, { responsive: true, displaylogo: false });
+}
+
+// scales come from every alert in both periods, so filtering never rescales one side only
+let syncing = false;
+function drawPeriods(countries) {
+  const ranges = {
+    x: [0, Math.max(1, ...periods.map(a => Number(a.tenure_years)))],
+    z: [0, Math.max(1, ...periods.map(a => Number(a.amount))) * 1.05]
+  };
+  const maxPrior = Math.max(1, ...periods.map(a => a.prior_alerts));
+  const shown = matching(periods);
+  for (const [id, other, title] of [['before', 'after', 'Before'], ['after', 'before', 'After']]) {
+    const rows = shown.filter(a => a.period === id);
+    const limit = id === 'before' ? policy.old_limit : policy.new_limit;
+    $(id + '-title').textContent = `${title}: ${money(limit)} limit · ${rows.length.toLocaleString('en-US')} ${rows.length === 1 ? 'alert' : 'alerts'}, ${rows.filter(a => a.risk_level === 'high').length} high-risk`;
+    plot3d(id, rows, countries, maxPrior, ranges);
+    const node = $(id);
+    if (node.synced) continue;
+    node.synced = true;
+    node.on('plotly_relayout', e => {
+      if (syncing || !e['scene.camera']) return;
+      syncing = true;
+      Plotly.relayout(other, { 'scene.camera': e['scene.camera'] }).then(() => { syncing = false; });
+    });
+  }
+}
+
+function listResults(shown) {
+  const table = $('results');
+  const row = (cells, tag = 'td') => {
+    const tr = document.createElement('tr');
+    for (const c of cells) tr.append(Object.assign(document.createElement(tag), { textContent: c }));
+    table.append(tr);
+  };
+  table.replaceChildren();
+  row(['When', 'Client', 'ID', 'Country', 'IP address', 'Amount', 'Warning signs'], 'th');
+  [...shown].sort((a, b) => Date.parse(b.requested_at) - Date.parse(a.requested_at)).slice(0, 50).forEach(a => row([
+    new Date(a.requested_at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }),
+    a.client_name, '#' + a.client_id, a.country, a.ip_address, money(a.amount),
+    a.signals.map(s => NAMES[s] || s).join(', ')
+  ]));
+}
+
+function draw() {
+  const shown = matching(alerts);
+  const clients = new Set(shown.map(a => a.client_id)).size;
+  $('matches').textContent = shown.length
+    ? `${shown.length.toLocaleString('en-US')} ${shown.length === 1 ? 'alert' : 'alerts'} from ${clients.toLocaleString('en-US')} ${clients === 1 ? 'client' : 'clients'}.`
+    : 'No alerts match. Clients without any alert do not appear here.';
+  listResults(shown);
+  const countries = [...new Set([...alerts, ...periods].map(a => a.country))].sort();
+  plot3d('plot', shown, countries, Math.max(1, ...alerts.map(x => x.prior_alerts)));
+  drawPeriods(countries);
 
   const table = $('table');
   const row = (cells, tag = 'td') => {
@@ -193,7 +236,11 @@ function draw() {
 
 async function refresh() {
   try {
-    alerts = await load();
+    const [points, both, rules] = await Promise.all([
+      load('alert_points'), load('alert_periods'), db.from('policy').select('*').single()
+    ]);
+    if (rules.error) throw new Error(rules.error.message);
+    [alerts, periods, policy] = [points, both, rules.data];
     const picked = $('country').value;
     $('country').replaceChildren(new Option('All countries', ''),
       ...[...new Set(alerts.map(a => a.country))].sort().map(c => new Option(c, c)));

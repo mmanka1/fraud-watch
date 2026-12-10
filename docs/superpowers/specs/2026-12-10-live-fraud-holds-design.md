@@ -27,7 +27,8 @@ An analyst releases a held withdrawal (approved) or rejects it (`blocked`).
 
 ## Scope
 New page `dashboard/fraud.html`: live alert feed, Release/Block, simulate and
-reset buttons, backtest scorecard. The policy dashboard is unchanged. Support
+reset buttons, backtest scorecard. The policy dashboard was later removed; the
+alert map shows before/after the limit change in 3D instead. Support
 tickets, complaints and bank position play no part in scoring.
 
 ## Limits
