@@ -45,6 +45,13 @@ set country = case when b < 50 then 'Canada' when b < 75 then 'United States'
 from (select id, abs(hashtext('country:' || id)) % 100 as b from public.clients) x
 where x.id = clients.id;
 
+-- made-up names: 40 first x 50 last = one unique name per client
+update public.clients
+set name =
+  (string_to_array('Ava,Liam,Noah,Mia,Olivia,Ethan,Sofia,Lucas,Amara,Mateo,Priya,Arjun,Chloe,Omar,Zara,Kenji,Elena,Marcus,Nadia,Theo,Isla,Diego,Leila,Felix,Hana,Jonah,Maya,Ravi,Clara,Andre,Yara,Owen,Ingrid,Samir,Lena,Kofi,Rosa,Ivan,Mei,Hugo', ','))[((id - 1) % 40)::int + 1]
+  || ' ' ||
+  (string_to_array('Adams,Baker,Chen,Diaz,Evans,Fischer,Garcia,Hughes,Ibrahim,Jensen,Kim,Lopez,Martin,Nguyen,Okafor,Patel,Quinn,Rossi,Singh,Tanaka,Usman,Vargas,Walsh,Xu,Young,Zhang,Brown,Clarke,Dubois,Eriksen,Fraser,Gupta,Haddad,Ito,Joshi,Kovac,Larsen,Moreau,Novak,Ortiz,Park,Reyes,Schmidt,Silva,Turner,Ueda,Vance,Weber,Yilmaz,Zimmer', ','))[((id - 1) / 40 % 50)::int + 1];
+
 -- one row per client per day of the 60-day window
 create temp table grid as
 select p.client_id, p.heavy, current_date - 60 + d as day, d >= 30 as post
@@ -275,6 +282,8 @@ set device_id = 'unknown-' || substr(md5(w.client_id || ':' || (w.requested_at a
 from public.fraud_cases f
 where f.withdrawal_id = w.id
   and abs(hashtext(w.client_id::text || w.requested_at::date::text)) % 10 < 8;
+
+update public.withdrawal_attempts set ip_address = public.ip_for(client_id, device_id);
 
 -- History hours were generated as bank-local time stored in UTC.
 update public.withdrawal_attempts w

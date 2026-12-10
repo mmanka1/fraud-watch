@@ -19,8 +19,14 @@
   a { color:inherit; }
   .bar { display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; justify-content:space-between; }
   .note { font-size:12px; color:var(--muted); margin:4px 0 0; }
-  select { font:inherit; color:var(--ink); background:var(--surface); border:1px solid var(--border);
+  select, input, button { font:inherit; color:var(--ink); background:var(--surface); border:1px solid var(--border);
            border-radius:8px; padding:5px 8px; }
+  button { cursor:pointer; }
+  .filters { display:flex; flex-wrap:wrap; gap:10px 14px; align-items:flex-end; }
+  .filters label { display:flex; flex-direction:column; gap:3px; font-size:12px; color:var(--ink2); }
+  .filters input, .filters select { font-size:14px; }
+  .filters input[type=number] { width:110px; }
+  #results td, #results th { text-align:left; }
   .card { background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:14px 16px;
           margin-top:12px; min-width:0; }
   #plot { height:min(70vh, 640px); min-height:420px; }
@@ -41,16 +47,25 @@
   <p class="note" id="subtitle">Loading…</p>
   <p id="error" role="alert"></p>
   <div class="card">
-    <label>Show
-      <select id="filter">
+    <form class="filters" id="filters">
+      <label>Name or client ID<input id="search" type="search" placeholder="Priya, or #785" autocomplete="off"></label>
+      <label>Min amount ($)<input id="min" type="number" min="0" step="100"></label>
+      <label>Max amount ($)<input id="max" type="number" min="0" step="100"></label>
+      <label>Country<select id="country"><option value="">All countries</option></select></label>
+      <label>IP address starts with<input id="ip" type="search" placeholder="203.0.113." autocomplete="off"></label>
+      <label>Show<select id="filter">
         <option value="all">All alerts</option>
         <option value="high">Held (2+ warning signs)</option>
         <option value="fraud">Confirmed fraud only</option>
-      </select>
-    </label>
+      </select></label>
+      <button type="reset">Clear</button>
+    </form>
+    <p class="note" id="matches" role="status"></p>
     <p class="note">Drag to rotate, scroll to zoom, hover a dot for details. Dot size: withdrawals in the last 30 days. Darker or brighter color: more of them already alerted.</p>
     <div id="plot"></div>
   </div>
+  <section class="card"><h2>Matching alerts</h2><div class="wrap"><table id="results"></table></div>
+    <p class="note">Newest 50. Names and IP addresses are made up.</p></section>
   <section class="card"><h2>By country</h2><div class="wrap"><table id="table"></table></div>
     <p class="note">Countries are made up and assigned at random. Country is not used to score withdrawals.</p></section>
 </main>
@@ -78,9 +93,44 @@ async function load() {
   }
 }
 
+// "785" or "#785" is an exact client ID; anything else is part of a name
+function matching() {
+  const filter = $('filter').value, country = $('country').value;
+  const query = $('search').value.trim().toLowerCase(), ip = $('ip').value.trim();
+  const min = $('min').value === '' ? -Infinity : Number($('min').value);
+  const max = $('max').value === '' ? Infinity : Number($('max').value);
+  const id = /^#?\d+$/.test(query) ? Number(query.replace('#', '')) : null;
+  return alerts.filter(a =>
+    (filter === 'all' || (filter === 'high' ? a.risk_level === 'high' : a.confirmed_fraud))
+    && (!query || (id !== null ? a.client_id === id : a.client_name.toLowerCase().includes(query)))
+    && (!country || a.country === country)
+    && Number(a.amount) >= min && Number(a.amount) <= max
+    && (!ip || (a.ip_address || '').startsWith(ip)));
+}
+
+function listResults(shown) {
+  const table = $('results');
+  const row = (cells, tag = 'td') => {
+    const tr = document.createElement('tr');
+    for (const c of cells) tr.append(Object.assign(document.createElement(tag), { textContent: c }));
+    table.append(tr);
+  };
+  table.replaceChildren();
+  row(['When', 'Client', 'ID', 'Country', 'IP address', 'Amount', 'Warning signs'], 'th');
+  [...shown].sort((a, b) => Date.parse(b.requested_at) - Date.parse(a.requested_at)).slice(0, 50).forEach(a => row([
+    new Date(a.requested_at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }),
+    a.client_name, '#' + a.client_id, a.country, a.ip_address, money(a.amount),
+    a.signals.map(s => NAMES[s] || s).join(', ')
+  ]));
+}
+
 function draw() {
-  const filter = $('filter').value;
-  const shown = alerts.filter(a => filter === 'all' || (filter === 'high' ? a.risk_level === 'high' : a.confirmed_fraud));
+  const shown = matching();
+  const clients = new Set(shown.map(a => a.client_id)).size;
+  $('matches').textContent = shown.length
+    ? `${shown.length.toLocaleString('en-US')} ${shown.length === 1 ? 'alert' : 'alerts'} from ${clients.toLocaleString('en-US')} ${clients === 1 ? 'client' : 'clients'}.`
+    : 'No alerts match. Clients without any alert do not appear here.';
+  listResults(shown);
   const countries = [...new Set(alerts.map(a => a.country))].sort();
   const ramp = dark.matches ? ['#184f95', '#2a78d6', '#6da7ec', '#cde2fb'] : ['#9ec5f4', '#5598e7', '#256abf', '#0d366b'];
   const axis = (title, extra = {}) => ({ title: { text: title }, color: css('ink2'), gridcolor: css('grid'),
@@ -93,7 +143,8 @@ function draw() {
     y: shown.map(a => countries.indexOf(a.country) + ((a.id * 37) % 100 / 100 - 0.5) * 0.5),
     z: shown.map(a => Number(a.amount)),
     text: shown.map(a => [
-      `<b>Client #${a.client_id}</b> · ${a.country}`,
+      `<b>${a.client_name}</b> · #${a.client_id} · ${a.country}`,
+      `IP: ${a.ip_address}`,
       `Client for ${Number(a.tenure_years).toFixed(1)} years`,
       `Amount: ${money(a.amount)}`,
       `Withdrawals, last 30 days: ${a.txns_30d}`,
@@ -143,6 +194,10 @@ function draw() {
 async function refresh() {
   try {
     alerts = await load();
+    const picked = $('country').value;
+    $('country').replaceChildren(new Option('All countries', ''),
+      ...[...new Set(alerts.map(a => a.country))].sort().map(c => new Option(c, c)));
+    $('country').value = picked;
     $('subtitle').textContent = `${alerts.length.toLocaleString('en-US')} alerts from the last 30 days and the live demo. Synthetic data.`;
     $('error').textContent = '';
     draw();
@@ -151,7 +206,10 @@ async function refresh() {
   }
 }
 
-$('filter').onchange = draw;
+let typing;
+$('filters').addEventListener('input', () => { clearTimeout(typing); typing = setTimeout(draw, 250); });
+$('filters').addEventListener('submit', e => e.preventDefault());
+$('filters').addEventListener('reset', () => setTimeout(draw));
 dark.addEventListener('change', draw);
 let timer;
 db.channel('alert-map')
