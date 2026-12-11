@@ -79,7 +79,7 @@ npx supabase@latest db reset
 ```bash
 npx supabase@latest login
 npx supabase@latest link --project-ref <your-project-ref>
-npx supabase@latest db push --include-seed
+npx supabase@latest db push --remote --include-seed
 ```
 
 **Pages (Vercel):** import this repository and add two environment variables,
